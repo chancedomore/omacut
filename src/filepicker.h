@@ -12,13 +12,12 @@ public:
     virtual ~FilePicker() = default;
 
     virtual void openVideo() = 0;
-    // scaleHeights are the downscale choices to offer besides "Original"
-    // (e.g. {1080, 720}), matched by min(width, height) of the source.
-    virtual void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) = 0;
+    // Formats and quality are picked in the app; the save dialog only picks
+    // the destination. gif picks the matching file filter.
+    virtual void exportVideo(const QUrl &suggestedUrl, bool gif) = 0;
 
 signals:
     void openSelected(const QUrl &url);
-    // scaleHeight is 0 for "Original", otherwise the chosen short-side size.
-    void exportSelected(const QUrl &url, int scaleHeight);
+    void exportSelected(const QUrl &url);
     void failed(const QString &message);
 };

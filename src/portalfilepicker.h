@@ -14,7 +14,7 @@ public:
     ~PortalFilePicker() override;
 
     void openVideo() override;
-    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override;
+    void exportVideo(const QUrl &suggestedUrl, bool gif) override;
 
 private slots:
     void handleResponse(uint response, const QVariantMap &results);

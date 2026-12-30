@@ -100,14 +100,14 @@ public:
     int openCount = 0;
     int exportCount = 0;
     QUrl lastSuggestedUrl;
-    QList<int> lastScaleHeights;
+    bool lastGif = false;
 
     void openVideo() override { ++openCount; }
 
-    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override {
+    void exportVideo(const QUrl &suggestedUrl, bool gif) override {
         ++exportCount;
         lastSuggestedUrl = suggestedUrl;
-        lastScaleHeights = scaleHeights;
+        lastGif = gif;
     }
 };
 
@@ -172,10 +172,14 @@ public:
         ++addCount;
         lastAddAt = t;
     }
-    Q_INVOKABLE void exportDialog() {
+    Q_INVOKABLE void exportDialog(bool gif = false, int scaleHeight = 0, int gifFps = 15) {
         ++exportCount;
+        lastGif = gif;
+        lastScaleHeight = scaleHeight;
+        lastGifFps = gifFps;
         exportedClips = timeline.clips();
     }
+    Q_INVOKABLE QVariantList exportScaleHeights() const { return {720}; }
     Q_INVOKABLE void saveFrame(double) {}
     Q_INVOKABLE void stepFrame(double t, int direction) { emit frameStepped(t, t + direction * 0.04); }
     Q_INVOKABLE bool addVideos(const QVariantList &, double) { return false; }
@@ -201,6 +205,9 @@ public:
     int addCount = 0;
     double lastAddAt = -1;
     int exportCount = 0;
+    bool lastGif = false;
+    int lastScaleHeight = 0;
+    int lastGifFps = 15;
 
 signals:
     void infoChanged();
@@ -248,6 +255,16 @@ static QQuickItem *dialogButton(QQuickWindow *window, const QString &text) {
 
 static QPoint itemCenter(QQuickItem *item) {
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+}
+
+// Presses Export in the app's export-options dialog, handing the chosen
+// format and quality to the backend.
+static void confirmExport(QQuickWindow *window) {
+    QQuickItem *button = dialogButton(window, QStringLiteral("Export"));
+    if (!button)
+        return;
+    button->forceActiveFocus();
+    QTest::keyClick(window, Qt::Key_Return);
 }
 
 static QString mainQmlPath() {
@@ -340,8 +357,12 @@ private slots:
     void thumbProviderStopsBlockedJobs();
     void thumbProviderCancelsRunningJobs();
     void exportDialogDelegatesSuggestedUrl();
+    void exportDialogDelegatesChosenGif();
     void suggestedExportUrlAlwaysUsesMp4();
     void exportClipWritesMp4();
+    void exportClipWritesGif();
+    void exportGifHonorsFrameRate();
+    void exportGifRewritesSuffixAndRefusesExisting();
     void exportPreservesFilesBesideTheDestination_data();
     void exportPreservesFilesBesideTheDestination();
     void frameStepsFollowPresentationTimes();
@@ -389,6 +410,7 @@ private slots:
     void qmlDropLandsAfterThePlayheadsClip();
     void qmlQuitConfirmsUnexportedEdit();
     void qmlQuitAsksWhileExporting();
+    void qmlExportDialogOffersGifAndQuality();
     void qmlOpenConfirmsUnexportedEdit();
     void qmlHelpOverlayBlocksEditingKeys();
     void timelineSplitsTrimsAndJoins();
@@ -405,6 +427,7 @@ private slots:
     void trimArgsConcatenateTheRanges();
     void trimArgsFitDifferentVideosTogether();
     void trimArgsScaleTheShorterSide();
+    void trimArgsGifUsesPaletteAndDropsAudio();
     void exportHeightsNeverUpscale();
     void thumbnailPastTheLastFrameShowsTheLastOne();
     void themeAccentReadsOmarchyColors();
@@ -857,6 +880,23 @@ void BackendTests::exportDialogDelegatesSuggestedUrl() {
     QCOMPARE(picker->exportCount, 1);
     QCOMPARE(picker->lastSuggestedUrl,
              QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("clip_trimmed.mp4"))));
+    QCOMPARE(picker->lastGif, false);
+}
+
+void BackendTests::exportDialogDelegatesChosenGif() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+    backend.exportDialog(true, 720);
+
+    QCOMPARE(picker->exportCount, 1);
+    QCOMPARE(picker->lastSuggestedUrl,
+             QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("clip_trimmed.gif"))));
+    QCOMPARE(picker->lastGif, true);
 }
 
 void BackendTests::suggestedExportUrlAlwaysUsesMp4() {
@@ -1166,6 +1206,107 @@ void BackendTests::exportClipWritesMp4() {
              qPrintable(formatName(mp4Path)));
 }
 
+void BackendTests::exportClipWritesGif() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+
+    // The suggested name still ends in .mp4; choosing GIF gives it .gif.
+    const QString selectedPath = m_dir.filePath(QStringLiteral("actual-gif.mp4"));
+    const QString gifPath = m_dir.filePath(QStringLiteral("actual-gif.gif"));
+    backend.exportClips(QUrl::fromLocalFile(selectedPath), wholeVideo(1.0), 0, true);
+
+    QVERIFY(backend.busy());
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
+    QVERIFY2(failedSpy.count() == 0,
+             failedSpy.isEmpty() ? "" : qPrintable(failedSpy.first().at(0).toString()));
+    QCOMPARE(doneSpy.count(), 1);
+    QCOMPARE(doneSpy.first().at(0).toString(), gifPath);
+    QVERIFY(!backend.busy());
+    QVERIFY(QFileInfo::exists(gifPath));
+    QVERIFY(!QFileInfo::exists(selectedPath));
+    QVERIFY2(formatName(gifPath).contains(QStringLiteral("gif")),
+             qPrintable(formatName(gifPath)));
+    const ffmpeg::VideoInfo info = ffmpeg::probe(gifPath);
+    QVERIFY(info.ok);
+    QVERIFY(!info.audio);
+    QCOMPARE(info.width, 32);
+    QCOMPARE(info.height, 32);
+}
+
+void BackendTests::exportGifHonorsFrameRate() {
+    const QString source = makeVideo(QStringLiteral("gif-fps.mp4"), 1.0, false,
+                                     QStringLiteral("32x32"), QStringLiteral("30"));
+    QVERIFY(!source.isEmpty());
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(QUrl::fromLocalFile(source)));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+
+    const QString gifPath = m_dir.filePath(QStringLiteral("five-fps.gif"));
+    backend.exportClips(QUrl::fromLocalFile(gifPath), wholeVideo(1.0), 0, true, 5);
+    QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
+    QCOMPARE(failedSpy.count(), 0);
+    QVERIFY(QFileInfo::exists(gifPath));
+    QVERIFY2(formatName(gifPath).contains(QStringLiteral("gif")),
+             qPrintable(formatName(gifPath)));
+
+    QProcess probe;
+    probe.start(QStandardPaths::findExecutable(QStringLiteral("ffprobe")), {
+        QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-select_streams"),
+        QStringLiteral("v:0"), QStringLiteral("-count_frames"), QStringLiteral("-show_entries"),
+        QStringLiteral("stream=nb_read_frames"),
+        QStringLiteral("-of"), QStringLiteral("default=noprint_wrappers=1:nokey=1"), gifPath,
+    });
+    QVERIFY(probe.waitForFinished(10000));
+    const int frames = QString::fromUtf8(probe.readAllStandardOutput()).trimmed().toInt();
+    QVERIFY2(frames >= 4 && frames <= 6, qPrintable(QString::number(frames)));
+}
+
+void BackendTests::exportGifRewritesSuffixAndRefusesExisting() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QSignalSpy doneSpy(&backend, &Backend::exportDone);
+    QSignalSpy failedSpy(&backend, &Backend::exportFailed);
+
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+
+    // Rewriting candidate.mp4 to candidate.gif must not replace an existing
+    // candidate.gif the save dialog never asked about.
+    const QString selectedPath = m_dir.filePath(QStringLiteral("candidate.mp4"));
+    const QString gifPath = m_dir.filePath(QStringLiteral("candidate.gif"));
+    const QByteArray original("original gif placeholder");
+    {
+        QFile existing(gifPath);
+        QVERIFY(existing.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        existing.write(original);
+        existing.close();
+    }
+
+    backend.exportClips(QUrl::fromLocalFile(selectedPath), wholeVideo(1.0), 0, true);
+
+    QCOMPARE(failedSpy.count(), 1);
+    QCOMPARE(doneSpy.count(), 0);
+    QVERIFY(!backend.busy());
+    QFile check(gifPath);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), original);
+}
+
 void BackendTests::exportPreservesFilesBesideTheDestination_data() {
     QTest::addColumn<int>("mask");
     QTest::addColumn<int>("expectedMode");
@@ -1342,7 +1483,7 @@ void BackendTests::exportKeepsOnlyTheClipsFromTheDialog() {
     timeline->removeClip(0);
 
     const QString outPath = m_dir.filePath(QStringLiteral("spliced.mp4"));
-    emit picker->exportSelected(QUrl::fromLocalFile(outPath), 0);
+    emit picker->exportSelected(QUrl::fromLocalFile(outPath));
     QTRY_VERIFY_WITH_TIMEOUT(doneSpy.count() + failedSpy.count() > 0, 20000);
     QCOMPARE(failedSpy.count(), 0);
 
@@ -1665,6 +1806,8 @@ void BackendTests::qmlShortcutsTriggerBackendActions() {
     QTest::qWait(100);
 
     QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    confirmExport(window);
     QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
 
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
@@ -2408,6 +2551,61 @@ void BackendTests::formatTimeShowsHoursFromSixtyMinutes() {
     QCOMPARE(callFmt(3661.25), QStringLiteral("01:01:01.25"));
 }
 
+void BackendTests::qmlExportDialogOffersGifAndQuality() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 20.0);
+    QmlHarness harness(backend);
+    QQuickWindow *window = showEditor(harness, backend);
+    QVERIFY2(window, qPrintable(mainQmlPath()));
+
+    // Export opens the app's options first; the backend stays untouched
+    // until it is confirmed.
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    QCOMPARE(backend.exportCount, 0);
+    QVERIFY(dialogButton(window, QStringLiteral("MP4 video")));
+    QVERIFY(dialogButton(window, QStringLiteral("GIF animation")));
+    QVERIFY(dialogButton(window, QStringLiteral("Original")));
+    QVERIFY(dialogButton(window, QStringLiteral("720p")));
+
+    // Escape backs out without exporting.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), false, 3000);
+    QCOMPARE(backend.exportCount, 0);
+
+    // Mouse choices: GIF at 720p.
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    QTest::qWait(50);
+    // Frame rate options only show for GIF; MP4 has no frame rate choice.
+    QVERIFY(!dialogButton(window, QStringLiteral("5 fps")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("GIF animation"))));
+    QTest::qWait(50);
+    QVERIFY(dialogButton(window, QStringLiteral("5 fps")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("5 fps"))));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("720p"))));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("Export"))));
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(backend.lastGif, true);
+    QCOMPARE(backend.lastScaleHeight, 720);
+    QCOMPARE(backend.lastGifFps, 5);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
+
+    // Keyboard: G picks GIF, Return presses the focused Export button. The
+    // dialog reopens at MP4/original/15 fps each time, so choose GIF again.
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    QTest::keyClick(window, Qt::Key_G);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 2, 3000);
+    QCOMPARE(backend.lastGif, true);
+    QCOMPARE(backend.lastScaleHeight, 0);
+    QCOMPARE(backend.lastGifFps, 15);
+}
+
 void BackendTests::qmlQuitAsksWhileExporting() {
     // An untouched video has nothing unexported, but exporting it (say, down
     // to 720p) is work a quit would throw away.
@@ -2591,6 +2789,8 @@ void BackendTests::qmlHelpOverlayBlocksEditingKeys() {
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("helpVisible").toBool(), false, 3000);
     QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
+    confirmExport(window);
     QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
     QTest::keyClick(window, Qt::Key_Right);
     QTRY_COMPARE_WITH_TIMEOUT(playhead(harness), 1.0, 3000);
@@ -2630,14 +2830,19 @@ void BackendTests::qmlQuitConfirmsUnexportedEdit() {
     // Right didn't seek: the playhead is still on the trimmed clip's first frame.
     QCOMPARE(playhead(harness), 0.0);
 
-    // Enter on the default Export focus exports, as does Ctrl+S.
+    // Enter on the default Export focus opens the export options, where the
+    // default Export button starts the export.
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_Return);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    confirmExport(window);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QCOMPARE(window->property("exportDialogVisible").toBool(), false);
 
-    // The buttons work with the mouse too: Cancel dismisses, Export exports.
+    // The buttons work with the mouse too: Cancel dismisses, Export opens
+    // the export options.
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QQuickItem *cancelButton = dialogButton(window, QStringLiteral("Cancel"));
@@ -2651,8 +2856,10 @@ void BackendTests::qmlQuitConfirmsUnexportedEdit() {
     QQuickItem *exportButton = dialogButton(window, QStringLiteral("Export"));
     QVERIFY(exportButton);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenter(exportButton));
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    confirmExport(window);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 2, 3000);
 
     // A completed export cleans the edit; changing it again re-dirties.
     backend.announceExportDone();
@@ -3085,6 +3292,40 @@ void BackendTests::trimArgsScaleTheShorterSide() {
                             "[joined]scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'[v]"));
 }
 
+void BackendTests::trimArgsGifUsesPaletteAndDropsAudio() {
+    const QList<ffmpeg::Segment> segments = {{QStringLiteral("a.mp4"), 0.0, 1.0, true},
+                                             {QStringLiteral("b.mp4"), 3.0, 5.0, false}};
+    const QStringList args = ffmpeg::trimArgs(segments, QStringLiteral("out.gif"),
+                                              1921, 1080, 0, true);
+    // No audio graph, no libx264/aac options, and the GIF loops forever.
+    const QString graph = filterGraph(args);
+    QVERIFY(!graph.contains(QStringLiteral("[a")));
+    QVERIFY(!args.contains(QStringLiteral("aac")));
+    QVERIFY(!args.contains(QStringLiteral("libx264")));
+    QVERIFY(graph.contains(QStringLiteral("palettegen")));
+    QVERIFY(graph.contains(QStringLiteral("paletteuse")));
+    QVERIFY(graph.contains(QStringLiteral("fps=15")));
+    QCOMPARE(args.value(args.indexOf(QStringLiteral("-map")) + 1), QStringLiteral("[gif]"));
+    QCOMPARE(args.value(args.indexOf(QStringLiteral("-loop")) + 1), QStringLiteral("0"));
+    QVERIFY(args.endsWith(QStringLiteral("out.gif")));
+
+    // A single clip keeps its even crop and then gets the palette filters.
+    const QStringList single = ffmpeg::trimArgs({{QStringLiteral("in.mp4"), 0.0, 1.0, true}},
+                                                QStringLiteral("out.gif"), 1920, 1080, 0, true);
+    QCOMPARE(filterGraph(single),
+             QStringLiteral("[0:V:0]concat=n=1:v=1:a=0[joined];"
+                            "[joined]crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0[v];"
+                            "[v]fps=15,split[palette_src][frames];"
+                            "[palette_src]palettegen=stats_mode=diff[palette];"
+                            "[frames][palette]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[gif]"));
+
+    // A chosen frame rate replaces the default 15 fps.
+    const QStringList slow = ffmpeg::trimArgs({{QStringLiteral("in.mp4"), 0.0, 1.0, false}},
+                                              QStringLiteral("out.gif"), 1920, 1080, 0, true, 5);
+    QVERIFY(filterGraph(slow).contains(QStringLiteral("fps=5,")));
+    QVERIFY(!filterGraph(slow).contains(QStringLiteral("fps=15")));
+}
+
 void BackendTests::exportHeightsNeverUpscale() {
     QCOMPARE(Backend::exportHeights(3840, 2160), (QList<int>{1080, 720}));
     // Portrait sources are judged by their shorter side too.
@@ -3447,8 +3688,10 @@ void BackendTests::qmlDialogsAnswerFromTheKeyboard() {
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_E, Qt::AltModifier);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    confirmExport(window);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
 
     // The same in the open confirmation: focus on keeping the edit, Alt+O opens.
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
@@ -3499,8 +3742,10 @@ void BackendTests::qmlDialogsAnswerToABareLetter() {
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QTest::keyClick(window, Qt::Key_E);
-    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(window->property("exportDialogVisible").toBool(), true, 3000);
     QCOMPARE(window->property("quitConfirmVisible").toBool(), false);
+    confirmExport(window);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.exportCount, 1, 3000);
 
     // Holding Q to ask must not answer: its repeats are not a second press.
     QSignalSpy quitSpy(&harness.engine(), &QQmlApplicationEngine::quit);

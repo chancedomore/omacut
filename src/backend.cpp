@@ -24,15 +24,16 @@
 #include "thumbprovider.h"
 
 namespace {
-QString mp4PathFor(const QString &path) {
+QString exportPathFor(const QString &path, bool gif) {
+    const QString suffix = gif ? QStringLiteral("gif") : QStringLiteral("mp4");
     const QFileInfo file(path);
-    if (file.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) == 0)
+    if (file.suffix().compare(suffix, Qt::CaseInsensitive) == 0)
         return path;
 
     const QString baseName = file.completeBaseName().isEmpty()
         ? file.fileName()
         : file.completeBaseName();
-    return file.dir().filePath(baseName + QStringLiteral(".mp4"));
+    return file.dir().filePath(baseName + QLatin1Char('.') + suffix);
 }
 
 bool replaceWithTemp(const QString &tmpPath, const QString &outPath) {
@@ -106,8 +107,9 @@ void Backend::wireFilePicker() {
         else
             load(url);
     });
-    connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url, int scaleHeight) {
-        exportClips(url, m_exportDialogClips, scaleHeight);
+    connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
+        exportClips(url, m_exportDialogClips, m_exportDialogScaleHeight, m_exportDialogGif,
+                    m_exportDialogGifFps);
     });
     connect(m_filePicker, &FilePicker::failed, this, &Backend::loadError);
 }
@@ -312,13 +314,29 @@ void Backend::addVideoDialog(double t) {
     m_filePicker->openVideo();
 }
 
-void Backend::exportDialog() {
+void Backend::exportDialog(bool gif, int scaleHeight, int gifFps) {
     if (m_videos.isEmpty())
         return;
 
     m_exportDialogClips = m_timeline.clips();
-    const ffmpeg::VideoInfo &frame = m_videos.value(m_exportDialogClips.value(0).source).info;
-    m_filePicker->exportVideo(suggestedExportUrl(), exportHeights(frame.width, frame.height));
+    m_exportDialogGif = gif;
+    m_exportDialogScaleHeight = scaleHeight;
+    m_exportDialogGifFps = gifFps > 0 ? gifFps : 15;
+    m_filePicker->exportVideo(suggestedExportUrl(gif), gif);
+}
+
+QVariantList Backend::exportScaleHeights() const {
+    if (m_videos.isEmpty())
+        return {};
+    const edit::Clips clips = m_timeline.clips();
+    int source = clips.isEmpty() ? 0 : clips.value(0).source;
+    if (source < 0 || source >= m_videos.size())
+        source = 0;
+    const ffmpeg::VideoInfo &frame = m_videos.value(source).info;
+    QVariantList result;
+    for (const int height : exportHeights(frame.width, frame.height))
+        result.append(height);
+    return result;
 }
 
 void Backend::stepFrame(double t, int direction) {
@@ -483,15 +501,17 @@ QList<int> Backend::exportHeights(int width, int height) {
     return heights;
 }
 
-QUrl Backend::suggestedExportUrl() const {
+QUrl Backend::suggestedExportUrl(bool gif) const {
     if (m_videos.isEmpty())
         return {};
     const QFileInfo src(m_videos.first().info.path);
-    const QString target = src.dir().filePath(src.completeBaseName() + "_trimmed.mp4");
+    const QString suffix = gif ? QStringLiteral("gif") : QStringLiteral("mp4");
+    const QString target = src.dir().filePath(src.completeBaseName() + "_trimmed." + suffix);
     return QUrl::fromLocalFile(target);
 }
 
-void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight) {
+void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight,
+                          bool gif, int gifFps) {
     if (m_videos.isEmpty() || busy())
         return;
 
@@ -513,7 +533,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         return;
     }
 
-    // Forcing the .mp4 suffix can redirect the write to a file the save
+    // Forcing the format's suffix can redirect the write to a file the save
     // dialog never asked the user about overwriting — refuse rather than
     // silently replace it.
     QString selectedPath;
@@ -521,7 +541,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         emit exportFailed(QStringLiteral("Only local files can be exported to."));
         return;
     }
-    const QString outPath = mp4PathFor(selectedPath);
+    const QString outPath = exportPathFor(selectedPath, gif);
     if (outPath != selectedPath && QFileInfo::exists(outPath)) {
         emit exportFailed(tr("%1 already exists.")
                               .arg(QFileInfo(outPath).fileName()));
@@ -552,9 +572,11 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         emit exportFailed(tr("Could not write the exported file."));
         return;
     }
-    const QString tmpPath = part->filePath(QStringLiteral("export.mp4"));
+    const QString tmpPath = part->filePath(gif ? QStringLiteral("export.gif")
+                                               : QStringLiteral("export.mp4"));
     const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
-    const QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
+    const QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height,
+                                              scaleHeight, gif, gifFps);
 
     auto *proc = new QProcess(this);
     // Keep the workspace until the encoder has stopped, including on quit.

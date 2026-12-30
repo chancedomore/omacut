@@ -52,7 +52,7 @@ Install via the Omarchy Package Repository via the `omacut` package. It's instal
 - `xdg-desktop-portal` and a portal backend for the file picker
 - `ffmpeg` and `ffprobe` on your PATH (used at runtime)
 
-Exports are always written as MP4 files, regardless of the input video's container. The export dialog offers Original/1080p/720p quality — never upscaling, and always preserving the aspect ratio. When clips come from different videos, the export takes the frame size of the first clip's video; clips of another shape are letterboxed into it, and videos without sound get silence.
+Exports are written as MP4 files, or as animated GIFs when GIF is chosen in the export dialog, regardless of the input video's container. The export dialog also offers Original/1080p/720p quality — never upscaling, and always preserving the aspect ratio. When clips come from different videos, the export takes the frame size of the first clip's video; clips of another shape are letterboxed into it, and videos without sound get silence. GIF exports loop forever, use a generated palette and no sound, and offer 15/12/10/8/5 fps — lower frame rates make smaller files.
 
 ## Build
 

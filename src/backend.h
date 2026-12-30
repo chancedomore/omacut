@@ -58,11 +58,17 @@ public:
     // Open native desktop file dialogs.
     Q_INVOKABLE void openVideoDialog();
     Q_INVOKABLE void addVideoDialog(double t);
-    // Exports the clips as they are when the dialog opens.
-    Q_INVOKABLE void exportDialog();
+    // Exports the clips as they are when the dialog opens, in the chosen
+    // format and at the chosen downscale (0 for original size). gifFps is
+    // the frame rate for GIF exports.
+    Q_INVOKABLE void exportDialog(bool gif = false, int scaleHeight = 0,
+                                  int gifFps = 15);
+    // Downscale choices for the current edit's first clip, for the export
+    // dialog's Quality row.
+    Q_INVOKABLE QVariantList exportScaleHeights() const;
 
-    // Suggested "<name>_trimmed.mp4" target next to the source.
-    QUrl suggestedExportUrl() const;
+    // Suggested "<name>_trimmed.mp4" (or .gif) target next to the source.
+    QUrl suggestedExportUrl(bool gif = false) const;
     // Saves the frame under t (seconds along the edit) as a PNG next to that
     // clip's video, in the background. One at a time; frameSaved or
     // frameFailed says how it went.
@@ -70,9 +76,10 @@ public:
     // Resolve the adjacent displayed frame without blocking the UI.
     Q_INVOKABLE void stepFrame(double t, int direction);
 
-    // Write the clips to dst. A non-zero scaleHeight downscales the shorter
-    // side to that size.
-    void exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight = 0);
+    // Write the clips to dst as MP4, or an animated GIF at gifFps when gif is
+    // true. A non-zero scaleHeight downscales the shorter side to that size.
+    void exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHeight = 0,
+                     bool gif = false, int gifFps = 15);
 
     // The downscale heights worth offering for a source: only ones strictly
     // below the source's shorter side, so exports never upscale.
@@ -144,6 +151,9 @@ private:
     bool m_adding = false;
     double m_addAt = 0.0;
     edit::Clips m_exportDialogClips;
+    int m_exportDialogScaleHeight = 0;
+    int m_exportDialogGifFps = 15;
+    bool m_exportDialogGif = false;
     bool m_busy = false;
     bool m_probing = false;
     QList<PendingVideo> m_probeQueue;

@@ -23,6 +23,8 @@ ApplicationWindow {
     property bool helpVisible: false
     property bool quitConfirmVisible: false
     property bool openConfirmVisible: false
+    property bool exportDialogVisible: false
+    property var exportScaleHeights: []
     readonly property string statusText: noticeText !== "" ? noticeText : backend.status
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -38,7 +40,7 @@ ApplicationWindow {
     // Editing shortcuts go quiet while a dialog or the help overlay is up,
     // a probe is about to replace the timeline, or a handle is dragged.
     // A confirmation or the shortcuts overlay is up, and has the keyboard.
-    readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible
+    readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || exportDialogVisible || helpVisible
     readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.probing && !editBar.interacting
 
     Material.theme: Material.Dark
@@ -84,7 +86,8 @@ ApplicationWindow {
         if (!win.hasVideo || timeline.duration <= 0 || backend.busy)
             return;
         player.pause();
-        backend.exportDialog();
+        win.exportScaleHeights = backend.exportScaleHeights();
+        win.exportDialogVisible = true;
     }
     function ensureAudioOutput() {
         if (audioOutput === null && win.hasVideo)
@@ -389,7 +392,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+S"
         context: Qt.ApplicationShortcut
-        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible
+        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible && !win.exportDialogVisible
         onActivated: {
             win.quitConfirmVisible = false;
             exportVideo();
@@ -423,7 +426,7 @@ ApplicationWindow {
         sequence: "?"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (!win.quitConfirmVisible && !win.openConfirmVisible)
+            if (!win.quitConfirmVisible && !win.openConfirmVisible && !win.exportDialogVisible)
                 win.helpVisible = !win.helpVisible;
         }
     }
@@ -436,6 +439,8 @@ ApplicationWindow {
                 win.quitConfirmVisible = false;
             else if (win.openConfirmVisible)
                 win.openConfirmVisible = false;
+            else if (win.exportDialogVisible)
+                win.exportDialogVisible = false;
             else if (win.helpVisible)
                 win.helpVisible = false;
         }
@@ -1085,6 +1090,17 @@ ApplicationWindow {
             win.openConfirmVisible = false;
             if (index === 1)
                 backend.openVideoDialog();
+        }
+    }
+
+    // --- export options ---
+    ExportDialog {
+        visible: win.exportDialogVisible
+        scaleHeights: win.exportScaleHeights
+        onDismissed: win.exportDialogVisible = false
+        onAccepted: (gif, scaleHeight, gifFps) => {
+            win.exportDialogVisible = false;
+            backend.exportDialog(gif, scaleHeight, gifFps);
         }
     }
 

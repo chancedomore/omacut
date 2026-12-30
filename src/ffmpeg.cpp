@@ -352,13 +352,17 @@ QStringList frameArgs(const QString &path, double frameTime, double keyframeTime
 }
 
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
-                     int width, int height, int scaleHeight) {
-    bool audio = false;
+                     int width, int height, int scaleHeight, bool gif,
+                     int gifFps) {
+    bool hasAudio = false;
     bool mixed = false;
     for (const Segment &segment : segments) {
-        audio = audio || segment.audio;
+        hasAudio = hasAudio || segment.audio;
         mixed = mixed || segment.path != segments.first().path;
     }
+    // GIFs can't carry sound; leave the audio graph out entirely so the
+    // filter doesn't waste time resampling or inventing silence for it.
+    const bool audio = hasAudio && !gif;
 
     // Machine-readable progress on stdout (errors stay on stderr), so the UI
     // can show how far along the encode is.
@@ -384,11 +388,13 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
                          "scale=%2:%3:force_original_aspect_ratio=decrease,"
                          "pad=%2:%3:-1:-1,setsar=1,format=yuv420p[v%1];")
                      .arg(i).arg(width / 2 * 2).arg(height / 2 * 2);
-        if (segment.audio)
-            graph += QString("[%1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];").arg(i);
-        else if (audio)
-            graph += QString("anullsrc=r=48000:cl=stereo,atrim=duration=%2,aformat=sample_fmts=fltp[a%1];")
-                         .arg(i).arg(length);
+        if (audio) {
+            if (segment.audio)
+                graph += QString("[%1:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%1];").arg(i);
+            else
+                graph += QString("anullsrc=r=48000:cl=stereo,atrim=duration=%2,aformat=sample_fmts=fltp[a%1];")
+                             .arg(i).arg(length);
+        }
         inputs += QString("[v%1]").arg(i) + (audio ? QString("[a%1]").arg(i) : QString());
     }
     graph += inputs + QString("concat=n=%1:v=1:a=%2").arg(segments.size()).arg(audio ? 1 : 0);
@@ -405,6 +411,18 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
                      .arg(audio ? "[a]" : "");
     else
         graph += QString("[v]") + (audio ? "[a]" : "");
+    if (gif) {
+        // A GIF has a 256-colour palette, so build one from the edit's own
+        // frames and dither into it, after settling on the chosen frame rate
+        // so long clips don't balloon. Loop forever like a shared GIF.
+        const int fps = gifFps > 0 ? gifFps : 15;
+        graph += QString(";[v]fps=%1,split[palette_src][frames];"
+                         "[palette_src]palettegen=stats_mode=diff[palette];"
+                         "[frames][palette]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[gif]")
+                     .arg(fps);
+        args << "-filter_complex" << graph << "-map" << "[gif]" << "-loop" << "0" << dst;
+        return args;
+    }
     args << "-filter_complex" << graph << "-map" << "[v]";
     if (audio)
         args << "-map" << "[a]" << "-c:a" << "aac";
